@@ -1,0 +1,25 @@
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: "default-log"
+  group_by: ["alertname", "severity"]
+  group_wait: 5s
+  group_interval: 30s
+  repeat_interval: 10m
+
+receivers:
+  - name: "default-log"
+    webhook_configs:
+      - url: "http://dlp-gw-1:8000/health"
+        send_resolved: false
+
+# To enable live Telegram alerts on the server:
+# 1. Replace "default-log" above with "telegram-alerts"
+# 2. Uncomment below and fill your real bot_token and numeric chat_id
+#  - name: "telegram-alerts"
+#    telegram_configs:
+#      - bot_token: "YOUR_BOT_TOKEN"
+#        chat_id: 123456789
+#        parse_mode: "HTML"
+#        send_resolved: true

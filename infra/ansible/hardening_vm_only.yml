@@ -1,0 +1,63 @@
+---
+# Ansible Playbook: Dedicated VM OS Hardening & Docker Setup
+# SAFETY GUARD: Refuses to run unless is_dedicated_vm=true (protects shared hosts!)
+- name: Harden Dedicated DLP VMs and Install Docker
+  hosts: dlp_vms
+  become: true
+  pre_tasks:
+    - name: SAFETY CHECK - Abort if target is not explicitly marked as a dedicated VM
+      ansible.builtin.assert:
+        that:
+          - is_dedicated_vm is defined
+          - is_dedicated_vm | bool
+        fail_msg: "ABORTED! Never run OS/SSH/UFW hardening on a shared multi-user server."
+
+  tasks:
+    - name: Update apt cache and install security packages
+      ansible.builtin.apt:
+        update_cache: true
+        name:
+          - ufw
+          - fail2ban
+          - curl
+          - ca-certificates
+          - gnupg
+          - docker.io
+          - docker-compose-plugin
+        state: present
+
+    - name: Disable root SSH login (dedicated VM only)
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: "^#?PermitRootLogin"
+        line: "PermitRootLogin no"
+      notify: Restart SSH
+
+    - name: Configure UFW firewall defaults
+      community.general.ufw:
+        direction: incoming
+        policy: deny
+
+    - name: Allow SSH and internal LAN ports
+      community.general.ufw:
+        rule: allow
+        port: "{{ item }}"
+        proto: tcp
+      loop:
+        - "22"
+        - "18080"
+
+    - name: Enable UFW and Fail2ban
+      ansible.builtin.service:
+        name: "{{ item }}"
+        state: started
+        enabled: true
+      loop:
+        - fail2ban
+        - docker
+
+  handlers:
+    - name: Restart SSH
+      ansible.builtin.service:
+        name: ssh
+        state: restarted

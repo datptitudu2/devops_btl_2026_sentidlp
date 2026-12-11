@@ -1,0 +1,337 @@
+# SentinelDLP — Full Distributed Multi-Node Cluster (Local / Single-Host Mode)
+# Simulates 2x DLP Gateways + 2x AI Workers behind Nginx LB/WAF + PG/Redis/MinIO + Monitoring
+# Isolated project name & non-conflicting ports (safe for shared servers)
+name: dlp_btl_2026
+
+x-backend-common: &backend-common
+  build:
+    context: ../backend
+    dockerfile: Dockerfile
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  environment: &backend-env
+    DATABASE_URL: "postgresql+psycopg2://${POSTGRES_USER:-dlp_admin}:${POSTGRES_PASSWORD:-ChangeMeStrongPgPass2026!}@postgres:5432/${POSTGRES_DB:-dlp_db}"
+    REDIS_URL: "redis://:${REDIS_PASSWORD:-ChangeMeStrongRedisPass2026!}@redis:6379/0"
+    RABBITMQ_URL: "amqp://${RABBITMQ_USER:-dlp_mq}:${RABBITMQ_PASSWORD:-ChangeMeStrongMqPass2026!}@rabbitmq:5672/%2F"
+    MINIO_ENDPOINT: "minio:9000"
+    MINIO_ACCESS_KEY: "${MINIO_ROOT_USER:-dlpminioadmin}"
+    MINIO_SECRET_KEY: "${MINIO_ROOT_PASSWORD:-ChangeMeStrongMinioPass2026!}"
+    JWT_SECRET_KEY: "${JWT_SECRET_KEY:-replace-with-a-random-64-char-secret-key-for-production-2026!}"
+    OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://host.docker.internal:11435}"
+    OLLAMA_CHAT_MODEL: "${OLLAMA_CHAT_MODEL:-qwen2.5:3b}"
+    OLLAMA_EMBED_MODEL: "${OLLAMA_EMBED_MODEL:-nomic-embed-text}"
+    AI_ENABLED: "${AI_ENABLED:-true}"
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+    rabbitmq:
+      condition: service_started
+    minio:
+      condition: service_started
+  networks:
+    - dlp_internal
+
+services:
+  # Edge Load Balancer + WAF
+  nginx-waf:
+    image: nginxinc/nginx-unprivileged:1.27-alpine
+    container_name: dlp_nginx_waf
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      - "${EDGE_HTTP_PORT:-18080}:8080"
+    volumes:
+      - ../infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - dlp-gw-1
+      - dlp-gw-2
+      - frontend
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+    networks:
+      - dlp_internal
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    container_name: dlp_frontend
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 256M
+    networks:
+      - dlp_internal
+
+  # Active-Active Distributed DLP Gateways
+  dlp-gw-1:
+    <<: *backend-common
+    container_name: dlp_gw_1
+    environment:
+      <<: *backend-env
+      NODE_ID: "dlp-gw-1"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.75"
+          memory: 384M
+
+  dlp-gw-2:
+    <<: *backend-common
+    container_name: dlp_gw_2
+    environment:
+      <<: *backend-env
+      NODE_ID: "dlp-gw-2"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.75"
+          memory: 384M
+
+  # Distributed Async AI RAG Workers (Redis Streams Consumer Group)
+  dlp-worker-1:
+    <<: *backend-common
+    container_name: dlp_worker_1
+    command: ["python", "-m", "app.worker"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8001/metrics >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    environment:
+      <<: *backend-env
+      NODE_ID: "dlp-worker-1"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 384M
+
+  dlp-worker-2:
+    <<: *backend-common
+    container_name: dlp_worker_2
+    command: ["python", "-m", "app.worker"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8001/metrics >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    environment:
+      <<: *backend-env
+      NODE_ID: "dlp-worker-2"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 384M
+
+  # Data & Coordination Tier
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: dlp_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-dlp_db}"
+      POSTGRES_USER: "${POSTGRES_USER:-dlp_admin}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-ChangeMeStrongPgPass2026!}"
+    volumes:
+      - dlp_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dlp_admin} -d ${POSTGRES_DB:-dlp_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+    networks:
+      - dlp_internal
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: dlp_redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-ChangeMeStrongRedisPass2026!}"]
+    volumes:
+      - dlp_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-ChangeMeStrongRedisPass2026!}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+    networks:
+      - dlp_internal
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: dlp_rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: "${RABBITMQ_USER:-dlp_mq}"
+      RABBITMQ_DEFAULT_PASS: "${RABBITMQ_PASSWORD:-ChangeMeStrongMqPass2026!}"
+    ports:
+      - "127.0.0.1:${RABBITMQ_UI_PORT:-15672}:15672"
+    volumes:
+      - dlp_rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 384M
+    networks:
+      - dlp_internal
+
+  minio:
+    image: bitnamilegacy/minio:latest
+    container_name: dlp_minio
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: "${MINIO_ROOT_USER:-dlpminioadmin}"
+      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:-ChangeMeStrongMinioPass2026!}"
+    ports:
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-19001}:9001"
+    volumes:
+      - dlp_minio_data:/data
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 384M
+    networks:
+      - dlp_internal
+
+  # Observability & Alerting Tier
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: dlp_prometheus
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-19090}:9090"
+    volumes:
+      - ../infra/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../infra/monitoring/alert_rules.yml:/etc/prometheus/alert_rules.yml:ro
+      - dlp_prom_data:/prometheus
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 384M
+    networks:
+      - dlp_internal
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: dlp_alertmanager
+    restart: unless-stopped
+    volumes:
+      - ../infra/monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128M
+    networks:
+      - dlp_internal
+
+  loki:
+    image: grafana/loki:3.2.1
+    container_name: dlp_loki
+    restart: unless-stopped
+    command: -config.file=/etc/loki/local-config.yaml
+    volumes:
+      - ../infra/monitoring/loki-config.yml:/etc/loki/local-config.yaml:ro
+      - dlp_loki_data:/loki
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 384M
+    networks:
+      - dlp_internal
+
+  promtail:
+    image: grafana/promtail:3.2.1
+    container_name: dlp_promtail
+    restart: unless-stopped
+    command: -config.file=/etc/promtail/config.yml
+    volumes:
+      - ../infra/monitoring/promtail-config.yml:/etc/promtail/config.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on:
+      - loki
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128M
+    networks:
+      - dlp_internal
+
+  grafana:
+    image: grafana/grafana:11.3.1
+    container_name: dlp_grafana
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-13000}:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: "${GRAFANA_ADMIN_USER:-admin}"
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:-GrafanaStrongPass2026!}"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ../infra/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../infra/monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - dlp_grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+      - loki
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 384M
+    networks:
+      - dlp_internal
+
+networks:
+  dlp_internal:
+    driver: bridge
+
+volumes:
+  dlp_pg_data:
+  dlp_redis_data:
+  dlp_rabbitmq_data:
+  dlp_minio_data:
+  dlp_prom_data:
+  dlp_loki_data:
+  dlp_grafana_data:

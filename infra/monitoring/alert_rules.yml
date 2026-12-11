@@ -1,0 +1,38 @@
+groups:
+  - name: dlp_security_and_ha_alerts
+    rules:
+      - alert: DLPGuardrailAttackSpike
+        expr: sum(increase(dlp_guardrail_blocks_total[2m])) >= 3
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "DLP Guardrail / Prompt Injection Attack Detected!"
+          description: "{{ $value }} guardrail block events triggered in the last 2 minutes across the cluster."
+
+      - alert: DLPAutoBanTriggered
+        expr: sum(increase(dlp_autoban_total[5m])) >= 1
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Distributed Auto-Ban Triggered"
+          description: "A user/IP was automatically banned across all DLP Gateway nodes due to repeated bypass attempts."
+
+      - alert: DLPGatewayNodeDown
+        expr: up{job="dlp-gateways"} == 0
+        for: 20s
+        labels:
+          severity: warning
+        annotations:
+          summary: "DLP Gateway Node Down ({{ $labels.instance }})"
+          description: "Node {{ $labels.instance }} is unreachable. Nginx Load Balancer has failed over traffic to healthy nodes."
+
+      - alert: DLPDLQNonEmpty
+        expr: dlp_dlq_depth > 0
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Distributed Worker Dead-Letter Queue Non-Empty"
+          description: "{{ $value }} AI inspection job(s) failed retries and moved to DLQ."

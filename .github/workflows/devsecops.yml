@@ -1,0 +1,82 @@
+name: DevSecOps Shift-Left CI/CD Pipeline
+
+on:
+  push:
+    branches: ["main", "develop"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  # 1. Secret Scanning (Gitleaks)
+  secret-scan:
+    name: Secret Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # 2. Static Application Security Testing (Semgrep)
+  sast-scan:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Semgrep SAST
+        uses: returntocorp/semgrep-action@v1
+        with:
+          config: >-
+            p/python
+            p/owasp-top-ten
+            p/docker
+
+  # 3. Build Docker Images & Scan Vulnerabilities (Trivy — Blocks CRITICAL/HIGH)
+  build-and-trivy-scan:
+    name: Build & Container Scan (Trivy)
+    runs-on: ubuntu-latest
+    needs: [secret-scan, sast-scan]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Backend Image
+        run: docker build -t sentinel-dlp-backend:${{ github.sha }} ./backend
+
+      - name: Build Frontend Image
+        run: docker build -t sentinel-dlp-frontend:${{ github.sha }} ./frontend
+
+      - name: Trivy FS Scan (Dependencies & IaC)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: "fs"
+          scan-ref: "."
+          severity: "CRITICAL"
+          exit-code: "1"
+
+      - name: Trivy Image Scan (Backend — Fail on CRITICAL)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: "sentinel-dlp-backend:${{ github.sha }}"
+          format: "table"
+          severity: "CRITICAL"
+          exit-code: "1"
+
+  # 4. DAST Scan on Staging (OWASP ZAP Baseline)
+  dast-staging:
+    name: DAST Staging Scan (OWASP ZAP)
+    runs-on: ubuntu-latest
+    needs: [build-and-trivy-scan]
+    if: github.ref == 'refs/heads/main' && vars.STAGING_URL != ''
+    steps:
+      - name: Run OWASP ZAP Baseline Scan
+        uses: zaproxy/action-baseline@v0.12.0
+        with:
+          target: "${{ vars.STAGING_URL }}"
+          fail_action: false

@@ -1,0 +1,32 @@
+# Safe Isolated Ollama Container for Shared 2x RTX 5090 Host
+# - Isolated project name: dlp_btl_2026_ai (never touches other users' containers)
+# - Pins to a single GPU (GPU_INDEX=1 by default; check `nvidia-smi` first!)
+# - Auto-unloads models after 10m idle (OLLAMA_KEEP_ALIVE=10m) to free VRAM
+# - Uses non-conflicting port 11435 instead of default 11434
+name: dlp_btl_2026_ai
+
+services:
+  ollama:
+    image: ollama/ollama:0.5.4
+    container_name: dlp_btl_ollama
+    restart: unless-stopped
+    ports:
+      - "${OLLAMA_BIND_ADDR:-127.0.0.1}:${OLLAMA_HOST_PORT:-11435}:11434"
+    environment:
+      OLLAMA_KEEP_ALIVE: "10m"
+      OLLAMA_MAX_LOADED_MODELS: "2"
+      OLLAMA_NUM_PARALLEL: "2"
+    volumes:
+      - dlp_ollama_models:/root/.ollama
+    deploy:
+      resources:
+        limits:
+          memory: 6G
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${GPU_INDEX:-1}"]
+              capabilities: [gpu]
+
+volumes:
+  dlp_ollama_models:
